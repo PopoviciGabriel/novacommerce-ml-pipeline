@@ -1,0 +1,26 @@
+# Secrete și variabile de mediu
+.env
+llm_cli/.env
+*.env
+!.env.example
+!llm_cli/.env.example
+
+# Medii virtuale și cache Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Artefacte ML voluminoase / temporare
+models/*.joblib
+models/*.pkl
+outputs/*.json
+catboost_info/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
