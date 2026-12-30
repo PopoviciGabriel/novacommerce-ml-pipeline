@@ -6,6 +6,7 @@ import os
 import random
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,36 @@ def _compute_backoff(
     return min(exp_delay + jitter, 60.0)
 
 
+def _build_messages(
+        prompt: str,
+        system_prompt: str | None,
+        context: str | None,
+        constraints: str | None,
+        expect_json: bool,
+) -> list[dict[str, str]]:
+    """Build structured chat messages using Context Engineering sections."""
+    system_parts: list[str] = []
+    if system_prompt and system_prompt.strip():
+        system_parts.append(system_prompt.strip())
+    if expect_json:
+        system_parts.append(
+            "Răspunde STRICT în format JSON valid, fără text suplimentar."
+        )
+
+    user_parts: list[str] = []
+    if context and context.strip():
+        user_parts.append(f"### Context\n{context.strip()}")
+    user_parts.append(f"### Sarcină\n{prompt.strip()}")
+    if constraints and constraints.strip():
+        user_parts.append(f"### Constrângeri\n{constraints.strip()}")
+
+    messages: list[dict[str, str]] = []
+    if system_parts:
+        messages.append({"role": "system", "content": "\n\n".join(system_parts)})
+    messages.append({"role": "user", "content": "\n\n".join(user_parts)})
+    return messages
+
+
 def call_llm_with_retry(
         prompt: str,
         api_key: str,
@@ -56,15 +87,30 @@ def call_llm_with_retry(
         timeout: float,
         base_delay: float,
         expect_json: bool,
+        system_prompt: str | None = None,
+        context: str | None = None,
+        constraints: str | None = None,
+        idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-    """Send a chat completion request with exponential backoff + jitter."""
+    """Send a structured chat completion request with retry, backoff, jitter & idempotency."""
+    # Generat o singură dată per apel, reutilizat identic la toate reîncercările
+    request_idempotency_key = (idempotency_key or str(uuid.uuid4())).strip()
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "Idempotency-Key": request_idempotency_key,
     }
+    messages = _build_messages(
+        prompt=prompt,
+        system_prompt=system_prompt,
+        context=context,
+        constraints=constraints,
+        expect_json=expect_json,
+    )
     payload: dict[str, Any] = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
     }
     if expect_json:
         payload["response_format"] = {"type": "json_object"}
@@ -92,6 +138,7 @@ def call_llm_with_retry(
                     "model": model,
                     "attempts": attempt,
                     "elapsed_ms": elapsed_ms,
+                    "idempotency_key": request_idempotency_key,
                     "usage": usage,
                     "content": content,
                 }
@@ -114,7 +161,16 @@ def call_llm_with_retry(
                     continue
                 break
 
-            # Erori non-tranzitorii (ex. 400, 401, 403, 404) -> oprire imediată
+            # Erori non-tranzitorii (fail-fast) cu diferențiere explicită 401 vs 403
+            if status == 401:
+                raise RuntimeError(
+                    f"HTTP 401 Unauthorized (cheie API invalidă sau expirată): {snippet}"
+                )
+            if status == 403:
+                raise RuntimeError(
+                    "HTTP 403 Forbidden (cheie validă, dar acces/permisiuni "
+                    f"insuficiente): {snippet}"
+                )
             raise RuntimeError(f"HTTP {status} permanent: {snippet}")
 
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
@@ -143,9 +199,36 @@ def call_llm_with_retry(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Mini-CLI LLM cu retry robust (exponential backoff + jitter)."
+        description=(
+            "Mini-CLI LLM cu retry robust (exponential backoff + jitter), "
+            "Idempotency-Key și Context Engineering structurat."
+        )
     )
-    parser.add_argument("prompt", type=str, help="Promptul trimis către modelul LLM.")
+    parser.add_argument("prompt", type=str, help="Sarcina principală trimisă către LLM.")
+    parser.add_argument(
+        "--system",
+        type=str,
+        default=None,
+        help="Rolul / instrucțiunea de sistem pentru model.",
+    )
+    parser.add_argument(
+        "--context",
+        type=str,
+        default=None,
+        help="Context suplimentar structurat pentru sarcină.",
+    )
+    parser.add_argument(
+        "--constraints",
+        type=str,
+        default=None,
+        help="Constrângeri (ex. ton, lungime, criterii de răspuns).",
+    )
+    parser.add_argument(
+        "--idempotency-key",
+        type=str,
+        default=None,
+        help="Cheie de idempotență opțională (implicit: UUID v4 generat automat).",
+    )
     parser.add_argument(
         "--model",
         type=str,
@@ -219,6 +302,10 @@ def main() -> int:
             timeout=args.timeout,
             base_delay=args.base_delay,
             expect_json=args.json,
+            system_prompt=args.system,
+            context=args.context,
+            constraints=args.constraints,
+            idempotency_key=args.idempotency_key,
         )
     except RuntimeError as exc:
         print(f"Eroare LLM: {_sanitize_text(str(exc), api_key)}", file=sys.stderr)
@@ -229,10 +316,11 @@ def main() -> int:
     else:
         output_text = (
             "=== Rezumat LLM CLI ===\n"
-            f"Status   : {result['status']}\n"
-            f"Model    : {result['model']}\n"
-            f"Încercări: {result['attempts']}\n"
-            f"Latență  : {result['elapsed_ms']} ms\n"
+            f"Status          : {result['status']}\n"
+            f"Model           : {result['model']}\n"
+            f"Încercări       : {result['attempts']}\n"
+            f"Latență         : {result['elapsed_ms']} ms\n"
+            f"Idempotency-Key : {result['idempotency_key']}\n"
             "--- Răspuns ---\n"
             f"{result['content']}"
         )
