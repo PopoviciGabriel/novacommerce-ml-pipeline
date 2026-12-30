@@ -1,24 +1,37 @@
 # NovaCommerce ML Pipeline
 
-Pipeline de machine learning pentru detectarea fraudei, estimarea valorii comenzilor, validarea unei serii temporale și segmentarea clienților.
+Pipeline modular de machine learning pentru detectarea fraudei, estimarea valorii comenzilor, validarea unei serii temporale și segmentarea clienților, completat de un mini-CLI LLM cu retry robust și sanitizare a cheii API.
 
 ## Structura proiectului
 
 ```text
 novacommerce-ml-pipeline/
 ├── data/
+│   ├── .gitkeep
+│   ├── novacommerce_clienti_segmente.csv
+│   ├── novacommerce_comenzi.csv
+│   ├── novacommerce_valoare_reg.csv
+│   └── novacommerce_vanzari_zilnice.csv
 ├── llm_cli/
 │   ├── .env.example
 │   └── cli.py
 ├── models/
+│   └── .gitkeep
 ├── outputs/
 │   └── figures/
+│       ├── .gitkeep
+│       ├── kmeans_elbow.png
+│       ├── shap_bar.png
+│       ├── shap_beeswarm.png
+│       └── shap_waterfall.png
 ├── src/
+│   ├── __init__.py
 │   ├── 01_fraud_classification.py
 │   ├── 02_regression_extrapolation.py
 │   ├── 03_timeseries_validation.py
 │   ├── 04_customer_segmentation.py
 │   └── utils.py
+├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
@@ -97,7 +110,7 @@ Corelația Pearson dintre `suprafata_colet_dm2` și `greutate_kg` este 0.9999. �
 | Lasso(500.0) | 442.14 | 530.33 | 1.199 | 0.4750 | 33.76 |
 | ElasticNet(0.5) | 103.62 | 206.58 | 1.993 | 0.9203 | 7.14 |
 
-Coeficienții standardizați sunt disponibili în `outputs/metrics_regression.json`.
+Coeficienții standardizați sunt salvați local în `outputs/metrics_regression.json` la rulare.
 
 ### Extrapolare pe 2026_viitor
 
@@ -122,7 +135,7 @@ După eliminarea lagurilor și a valorilor lipsă rămân 248 de rânduri.
 | TimeSeriesSplit sliding, max_train=60 | 396.3857 | 266.8661 | 5 rânduri / 6 zile |
 | KFold shuffled | 257.2574 | 28.8306 | temporal leakage |
 
-Detaliile fiecărui fold sunt disponibile în `outputs/metrics_timeseries.json`.
+Detaliile fiecărui fold sunt salvate local în `outputs/metrics_timeseries.json` la rulare.
 
 ## 4. Segmentarea clienților
 
@@ -175,12 +188,65 @@ Distribuția pentru K=3: cluster 0: 100, cluster 1: 100, cluster 2: 100.
 
 ![K-Means elbow și Silhouette](outputs/figures/kmeans_elbow.png)
 
+## 5. Mini-CLI LLM cu retry robust (`llm_cli/cli.py`)
+
+### Configurare
+
+Copiază template-ul și completează cheia API în fișierul local `llm_cli\.env` (ignorat de Git):
+
+```powershell
+Copy-Item llm_cli\.env.example llm_cli\.env
+```
+
+### Exemplu de rulare și test real
+
+```powershell
+# Răspuns în format text cu rezumat de execuție
+python llm_cli/cli.py "Rezumă în 3 puncte de ce PR-AUC bate Accuracy pe detecție fraudă." --max-retries 3 --timeout 20
+
+# Răspuns structurat JSON + salvare locală
+python llm_cli/cli.py "Returnează un obiect JSON cu cheile: metric, reason." --json --max-retries 4 --timeout 30 --output outputs/llm_summary.json
+```
+
+Exemplu de rezultat text obținut local (inclusiv recuperare automată după un `HTTP 503` real la prima încercare):
+
+```text
+[Retry 1/3] HTTP 503 - aștept 1.40s...
+--- Rezumat LLM CLI ---
+Status   : ok
+Model    : gemini-helium
+Încercări: 2
+Latență  : 19540.0 ms
+```
+
+Exemplu de rezultat JSON obținut local (`outputs/llm_summary.json`):
+
+```json
+{
+  "status": "ok",
+  "model": "gemini-helium",
+  "attempts": 1,
+  "elapsed_ms": 4192.7,
+  "usage": {
+    "completion_tokens": 39,
+    "prompt_tokens": 114,
+    "total_tokens": 532
+  },
+  "content": "{\n  \"metric\": \"timp_de_raspuns\",\n  \"reason\": \"Evaluarea performanței sistemului și a experienței utilizatorului.\"\n}"
+}
+```
+
+Test de retry și protecție a cheii API: rularea `python llm_cli/cli.py "Test retry" --max-retries 3 --timeout 0.001` a declanșat 3 reîncercări cu exponential backoff și jitter (`1.22s`, `2.47s`, `4.11s`) și s-a oprit după 4 încercări cu mesaj `ConnectTimeout` sanitizat, fără a expune `LLM_API_KEY`.
+
 ## Artefacte
 
 - Metrici: `outputs/metrics_fraud.json`
 - Metrici: `outputs/metrics_regression.json`
 - Metrici: `outputs/metrics_timeseries.json`
 - Metrici: `outputs/metrics_segmentation.json`
+- Rezumat LLM: `outputs/llm_summary.json`
 - Grafice: `outputs/figures/`
 - Model: `models/novacommerce_best.joblib`
 - Model: `models/lgbm_optuna_best.joblib`
+
+*(Fișierele `.json` și `.joblib` sunt generate local la rulare și excluse intenționat prin `.gitignore`.)*
